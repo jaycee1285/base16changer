@@ -1,6 +1,7 @@
 package targets
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -277,7 +278,78 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 		logln(cfg, "  [OK] ferritebar restart")
 	}
 
+	// 12. Shared theme contract: ~/syncthing/themes/active.json (also written by the Fokus
+	// launcher on the phone; read by DayLight "Follow synced theme"). Last writer wins.
+	if err := applyActiveJSON(cfg, s); err != nil {
+		logf(cfg, "  [WARN] active.json: %v\n", err)
+	} else {
+		logln(cfg, "  [OK] active.json")
+	}
+
 	return nil
+}
+
+// applyActiveJSON writes the cross-device theme contract in the same shape the Fokus
+// launcher publishes (see ~/repos/FokusLauncher/traverse/synced-themes.md):
+// {version, name, file, mode, updatedAt, setBy, wallpaper, colors{background, foreground,
+// color0..15, surface, surfaceVariant, accent, variant}}. ANSI slots follow the base16 → ANSI
+// mapping DayLight and Fokus use. Accent = explicit `accent:` else base0D (ACCENT-COLORS.md).
+// Readers filter by device capability (a local ~/.config/theme-device.toml), not the writer.
+func applyActiveJSON(cfg *Config, s *scheme.Base16) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, "syncthing", "themes")
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s not found; skipping", dir)
+	}
+	p := &s.Palette
+	ansi := []string{"base00", "base08", "base0B", "base0A", "base0D", "base0E", "base0C", "base05",
+		"base03", "base08", "base0B", "base0A", "base0D", "base0E", "base0C", "base07"}
+	colors := map[string]string{
+		"background":     p.Hex("base00"),
+		"foreground":     p.Hex("base05"),
+		"surface":        p.Hex("base01"),
+		"surfaceVariant": p.Hex("base02"),
+	}
+	for i, k := range ansi {
+		colors[fmt.Sprintf("color%d", i)] = p.Hex(strings.ToLower(k))
+	}
+	accent := p.Hex("base0d")
+	if s.Accent != "" {
+		accent = "#" + strings.TrimPrefix(s.Accent, "#")
+	}
+	colors["accent"] = accent
+	mode := "light"
+	if cfg.DarkMode {
+		mode = "dark"
+	}
+	colors["variant"] = mode
+	doc := map[string]any{
+		"version":   1,
+		"name":      s.Name,
+		"file":      nil,
+		"mode":      mode,
+		"updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
+		"setBy":     "base16changer",
+		"wallpaper": nil,
+		"colors":    colors,
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	target := filepath.Join(dir, "active.json")
+	if cfg.DryRun {
+		logf(cfg, "  Would write %s\n", target)
+		return nil
+	}
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
 }
 
 func applyKitty(cfg *Config, s *scheme.Base16) error {

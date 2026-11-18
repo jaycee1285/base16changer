@@ -25,6 +25,7 @@ func main() {
 		listIcons      bool
 		listWallpapers bool
 		dryRun         bool
+		checkFlag      bool
 	)
 
 	flag.StringVar(&schemeName, "scheme", "", "Name of the scheme (e.g., gruvbox-dark-medium)")
@@ -37,6 +38,7 @@ func main() {
 	flag.BoolVar(&listIcons, "list-icons", false, "List available icon themes")
 	flag.BoolVar(&listWallpapers, "list-wallpapers", false, "List available wallpapers")
 	flag.BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes")
+	flag.BoolVar(&checkFlag, "check", false, "Audit the render-layer tokens (contrast + distinguishability) for one scheme, or all schemes if none is named. Exits non-zero on any failure.")
 	flag.Parse()
 
 	// Also accept scheme name as positional arg
@@ -68,6 +70,10 @@ func main() {
 	}
 	if listWallpapers {
 		listWallpaperFiles()
+		return
+	}
+	if checkFlag {
+		runCheck(cfg, schemeName, schemePath)
 		return
 	}
 
@@ -141,6 +147,105 @@ func runCLI(cfg *targets.Config, schemeName, schemePath string) {
 	}
 
 	fmt.Println("\nDone!")
+}
+
+func runCheck(cfg *targets.Config, schemeName, schemePath string) {
+	// One scheme named (by --path, --scheme, or positional): detailed report.
+	if schemePath != "" || schemeName != "" {
+		file := schemePath
+		if file == "" {
+			var err error
+			if cfg.SchemesDir != "" {
+				for _, ext := range []string{".yaml", ".yml"} {
+					p := filepath.Join(cfg.SchemesDir, schemeName+ext)
+					if _, statErr := os.Stat(p); statErr == nil {
+						file = p
+						break
+					}
+				}
+			}
+			if file == "" {
+				file, err = targets.FindScheme(schemeName)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
+		s, err := scheme.Parse(file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		rep := targets.Audit(s)
+		printCheckReport(rep)
+		if rep.Failed() {
+			os.Exit(1)
+		}
+		return
+	}
+
+	// No scheme named: sweep every scheme found, one line each. Honour
+	// --schemes-dir if it was given, else the standard search paths.
+	var names []string
+	resolve := targets.FindScheme
+	if cfg.SchemesDir != "" {
+		names, _ = targets.ScanSchemesDir(cfg.SchemesDir)
+		resolve = func(n string) (string, error) {
+			for _, ext := range []string{".yaml", ".yml"} {
+				p := filepath.Join(cfg.SchemesDir, n+ext)
+				if _, err := os.Stat(p); err == nil {
+					return p, nil
+				}
+			}
+			return "", fmt.Errorf("not found in %s", cfg.SchemesDir)
+		}
+	} else {
+		names = targets.ScanAllSchemes()
+	}
+	var failed, errored int
+	for _, name := range names {
+		file, err := resolve(name)
+		if err != nil {
+			continue
+		}
+		s, err := scheme.Parse(file)
+		if err != nil {
+			fmt.Printf("  %-38s ERROR  %v\n", name, err)
+			errored++
+			continue
+		}
+		rep := targets.Audit(s)
+		if rep.Failed() {
+			failed++
+			fmt.Printf("  %-38s FAIL   %d finding(s)\n", name, len(rep.Findings))
+		} else {
+			fmt.Printf("  %-38s ok\n", name)
+		}
+	}
+	fmt.Printf("\n%d scheme(s): %d clean, %d with findings, %d unreadable\n",
+		len(names), len(names)-failed-errored, failed, errored)
+	fmt.Println("(GTK/Orchis is not covered — see TASKBOARD-WCAG.md. Low-chroma schemes")
+	fmt.Println(" will report ANSI-slot collisions that may be intentional.)")
+	if failed > 0 {
+		os.Exit(1)
+	}
+}
+
+func printCheckReport(rep *targets.Report) {
+	variant := rep.Variant
+	if variant == "" {
+		variant = "?"
+	}
+	fmt.Printf("CHECK  %s  (%s)\n", rep.Scheme, variant)
+	if !rep.Failed() {
+		fmt.Println("  no findings across kitty · fuzzel · mako · sidebery · librewolf · openbox")
+		return
+	}
+	for _, f := range rep.Findings {
+		fmt.Printf("  %s\n", f.String())
+	}
+	fmt.Printf("\n  %d finding(s). GTK/Orchis not covered (see TASKBOARD-WCAG.md).\n", len(rep.Findings))
 }
 
 func listAllSchemes() {
