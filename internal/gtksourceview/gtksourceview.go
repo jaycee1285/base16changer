@@ -1,6 +1,8 @@
 package gtksourceview
 
 import (
+	"bytes"
+	"encoding/xml"
 	"fmt"
 
 	"github.com/jaycee1285/base16changer/internal/scheme"
@@ -11,17 +13,26 @@ import (
 // scheme. It is based on tinted-gtksourceview's v4 template, with the v5
 // current-line-number behavior made explicit.
 func RenderV5Current(s *scheme.Base16) (string, error) {
-	data := s.ToMap()
+	data, err := s.EditorMap()
+	if err != nil {
+		return "", err
+	}
 	data["scheme-description"] = fmt.Sprintf("Base16 %s GtkSourceView 5 style scheme", s.Name)
 
+	// The renderer is text/template: XML metadata must be escaped explicitly.
+	for _, key := range []string{"scheme-name", "scheme-author", "scheme-slug", "scheme-description"} {
+		var escaped bytes.Buffer
+		if err := xml.EscapeText(&escaped, []byte(data[key])); err != nil {
+			return "", err
+		}
+		data[key] = escaped.String()
+	}
 	return template.RenderString(v5Template, data)
 }
 
 const v5Template = `<?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Tinted GtkSourceView Base16 {{scheme-name}} Color Scheme
-
-  {{scheme-name}} Color Scheme by {{scheme-author}}
+  GtkSourceView Base16 scheme generated from the selected palette.
 
   Based on tinted-gtksourceview by Rob Loach (https://robloach.net)
   https://github.com/robloach/tinted-gtksourceview
@@ -50,29 +61,29 @@ const v5Template = `<?xml version="1.0" encoding="UTF-8"?>
     <color name="base0F" value="#{{base0F-hex}}" />
 
     <!-- Global Settings -->
-    <style name="text"                          foreground="base05" background="base00" />
-    <style name="selection"                     background="base02" />
-    <style name="cursor"                        foreground="base05" />
-    <style name="secondary-cursor"              foreground="base06" />
+    <style name="text"                          foreground="#{{editor-foreground-hex}}" background="base00" />
+    <style name="selection"                     foreground="#{{editor-selection-foreground-hex}}" background="base02" />
+    <style name="cursor"                        foreground="#{{editor-foreground-hex}}" />
+    <style name="secondary-cursor"              foreground="#{{editor-foreground-hex}}" />
     <style name="current-line"                  background="base01" />
-    <style name="line-numbers"                  foreground="base05" background="base00" />
-    <style name="current-line-number"           foreground="base05" background="#rgba(0,0,0,0)" bold="true" />
+    <style name="line-numbers"                  foreground="#{{editor-foreground-hex}}" background="base00" />
+    <style name="current-line-number"           foreground="#{{editor-foreground-hex}}" background="#rgba(0,0,0,0)" bold="true" />
     <style name="background-pattern"            background="base0F" />
 
     <!-- Bracket Matching -->
     <style name="bracket"                       foreground="#{{base0E-aa-hex}}" />
     <style name="bracket-match"                 foreground="#{{base0E-aa-hex}}" bold="true" />
-    <style name="bracket-mismatch"              foreground="base08" background="base01" />
+    <style name="bracket-mismatch"              foreground="#{{base08-aa-hex}}" background="base01" />
 
     <!-- Right Margin -->
-    <style name="right-margin"                  foreground="base05" background="base01" />
+    <style name="right-margin"                  foreground="#{{editor-foreground-hex}}" background="base01" />
 
     <!-- Search Matching -->
-    <style name="search-match"                  foreground="base05" background="base02" />
+    <style name="search-match"                  foreground="#{{editor-selection-foreground-hex}}" background="base02" />
 
     <!-- Comments -->
-    <style name="def:comment"                   foreground="base05" />
-    <style name="def:shebang"                   foreground="base08" bold="true" />
+    <style name="def:comment"                   foreground="#{{editor-foreground-hex}}" />
+    <style name="def:shebang"                   foreground="#{{base08-aa-hex}}" bold="true" />
     <style name="def:doc-comment-element"       italic="true" />
     <style name="def:doc-comment"               italic="true" />
 
@@ -117,10 +128,10 @@ const v5Template = `<?xml version="1.0" encoding="UTF-8"?>
     <style name="def:insertion"                 underline="single" />
     <style name="def:deletion"                  strikethrough="true" />
     <style name="def:link-text"                 foreground="#{{base0E-aa-hex}}" />
-    <style name="def:link-symbol"               foreground="base01" bold="true" />
+    <style name="def:link-symbol"               foreground="#{{editor-foreground-hex}}" bold="true" />
     <style name="def:link-destination"          foreground="#{{base0C-aa-hex}}" underline="single" />
     <style name="def:heading"                   foreground="#{{base0D-aa-hex}}" bold="true" />
-    <style name="def:thematic-break"            foreground="base0F" />
+    <style name="def:thematic-break"            foreground="#{{base0F-aa-hex}}" />
     <style name="def:preformatted-section"      foreground="#{{base0D-aa-hex}}" />
     <style name="def:list-marker"               foreground="#{{base09-aa-hex}}" />
 
@@ -129,11 +140,11 @@ const v5Template = `<?xml version="1.0" encoding="UTF-8"?>
 
     <!-- Others -->
     <style name="def:preprocessor"              foreground="#{{base0E-aa-hex}}" />
-    <style name="def:error"                     foreground="base08" bold="true" />
-    <style name="def:note"                      foreground="base0E" bold="true" />
+    <style name="def:error"                     foreground="#{{base08-aa-hex}}" bold="true" />
+    <style name="def:note"                      foreground="#{{base0E-aa-hex}}" bold="true" />
     <style name="def:net-address"               italic="true" underline="single" />
-    <style name="def:warning"                   foreground="base0A" />
-    <style name="def:reserved"                  foreground="base0E" />
+    <style name="def:warning"                   foreground="#{{base0A-aa-hex}}" />
+    <style name="def:reserved"                  foreground="#{{base0E-aa-hex}}" />
     <style name="def:underlined"                underline="single" />
 
     <!-- C -->
@@ -152,13 +163,13 @@ const v5Template = `<?xml version="1.0" encoding="UTF-8"?>
     <style name="json:keyname"                  foreground="#{{base0C-aa-hex}}" />
 
     <!-- GTK-DOC Overrides -->
-    <style name="gtk-doc:type"                  foreground="base0E" />
-    <style name="gtk-doc:function"              foreground="base0D" />
+    <style name="gtk-doc:type"                  foreground="#{{base0E-aa-hex}}" />
+    <style name="gtk-doc:function"              foreground="#{{base0D-aa-hex}}" />
     <style name="gtk-doc:function-name"         bold="true" />
     <style name="gtk-doc:property-name"         bold="true" />
     <style name="gtk-doc:signal-name"           bold="true" />
     <style name="gtk-doc:parameter"             bold="true" />
-    <style name="gtk-doc:constant"              foreground="base09" />
+    <style name="gtk-doc:constant"              foreground="#{{base09-aa-hex}}" />
     <style name="gtk-doc:return"                bold="true" />
     <style name="gtk-doc:since"                 bold="true" />
     <style name="gtk-doc:deprecated"            bold="true" />

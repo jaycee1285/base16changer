@@ -1,13 +1,11 @@
 package targets
 
 import (
+	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,7 +26,6 @@ type Config struct {
 	// Target config paths
 	KittyThemeConf        string // ~/.config/kitty/current-theme.conf
 	FuzzelIni             string // ~/.config/fuzzel/fuzzel.ini
-	SyntectThemeDir       string // ~/.local/share/themes/tmThemes
 	SyntectCurrent        string // ~/.config/syntect/current.tmTheme
 	GtkSourceview5Current string // ~/.config/gtksourceview-5/current.xml
 	Gtk2RC                string // ~/.themes/Base16/gtk-2.0/gtkrc
@@ -37,6 +34,7 @@ type Config struct {
 	Gtk4ThemeCSS          string // ~/.themes/Base16/gtk-4.0/gtk.css
 	IndexTheme            string // ~/.themes/Base16/index.theme
 	LabwcRcXml            string // config repo labwc rc.xml
+	SartwcRcXml           string // config repo sartwc rc.xml
 	GowallThemeJSON       string // throwaway gowall theme JSON for current scheme
 	WallpaperCurrent      string // current generated wallpaper image
 
@@ -97,7 +95,6 @@ func DefaultConfig() *Config {
 		// ScanSchemesDirs() returns the actual search paths
 		KittyThemeConf:        filepath.Join(home, ".config/kitty/current-theme.conf"),
 		FuzzelIni:             filepath.Join(home, ".config/fuzzel/fuzzel.ini"),
-		SyntectThemeDir:       filepath.Join(home, ".local/share/themes/tmThemes"),
 		SyntectCurrent:        filepath.Join(home, ".config/syntect/current.tmTheme"),
 		GtkSourceview5Current: filepath.Join(home, ".config/gtksourceview-5/current.xml"),
 		Gtk2RC:                filepath.Join(home, ".themes/Base16/gtk-2.0/gtkrc"),
@@ -106,6 +103,7 @@ func DefaultConfig() *Config {
 		Gtk4ThemeCSS:          filepath.Join(home, ".themes/Base16/gtk-4.0/gtk.css"),
 		IndexTheme:            filepath.Join(home, ".themes/Base16/index.theme"),
 		LabwcRcXml:            filepath.Join(home, "repos/config/home/labwc/rc.xml"),
+		SartwcRcXml:           filepath.Join(home, "repos/config/home/sartwc/rc.xml"),
 		GtkThemeName:          "Orchis-Light-Compact", // overwritten per-apply by Apply()
 		WallpaperDir:          WallpaperDir(),
 		GowallThemeJSON:       filepath.Join(os.TempDir(), "current-gowall.json"),
@@ -124,31 +122,40 @@ func DefaultConfig() *Config {
 // Apply applies a base16 scheme to all targets
 func Apply(cfg *Config, s *scheme.Base16) error {
 	logf(cfg, "Applying scheme: %s\n", s.Name)
+	if err := editorContrastError(auditEditors(s)); err != nil {
+		return fmt.Errorf("generate editor themes: %w", err)
+	}
+	var failures []error
+	fail := func(format string, args ...any) {
+		message := fmt.Sprintf(format, args...)
+		logf(cfg, "  [ERROR] %s\n", message)
+		failures = append(failures, errors.New(message))
+	}
 
 	// 1. Kitty
 	if err := applyKitty(cfg, s); err != nil {
-		logf(cfg, "  [WARN] kitty: %v\n", err)
+		fail("kitty: %v", err)
 	} else {
 		logln(cfg, "  [OK] kitty")
 	}
 
 	// 2. Fuzzel
 	if err := applyFuzzel(cfg, s); err != nil {
-		logf(cfg, "  [WARN] fuzzel: %v\n", err)
+		fail("fuzzel: %v", err)
 	} else {
 		logln(cfg, "  [OK] fuzzel")
 	}
 
 	// 2b. Syntect current tmTheme
 	if err := applySyntectCurrentTheme(cfg, s); err != nil {
-		logf(cfg, "  [WARN] syntect: %v\n", err)
+		fail("syntect: %v", err)
 	} else {
 		logln(cfg, "  [OK] syntect")
 	}
 
 	// 2c. GtkSourceView 5 current style scheme
 	if err := applyGtkSourceview5Current(cfg, s); err != nil {
-		logf(cfg, "  [WARN] gtksourceview-5: %v\n", err)
+		fail("gtksourceview-5: %v", err)
 	} else {
 		logln(cfg, "  [OK] gtksourceview-5")
 	}
@@ -166,14 +173,14 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 		logf(cfg, "  Would build orchis (%s) in: %s\n", string(orchisVariant), cfg.OrchisDestDir)
 		logln(cfg, "  [OK] orchis ("+string(orchisVariant)+")")
 	} else if err := orchis.Build(s, orchisVariant, cfg.OrchisDestDir); err != nil {
-		logf(cfg, "  [WARN] orchis: %v\n", err)
+		fail("orchis: %v", err)
 	} else {
 		logln(cfg, "  [OK] orchis ("+string(orchisVariant)+")")
 	}
 
 	// 4. GTK-2
 	if err := applyGtk2(cfg, s); err != nil {
-		logf(cfg, "  [WARN] gtk-2: %v\n", err)
+		fail("gtk-2: %v", err)
 	} else {
 		logln(cfg, "  [OK] gtk-2")
 	}
@@ -183,7 +190,7 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 
 	// 4b. Theme index.theme
 	if err := applyIndexTheme(cfg); err != nil {
-		logf(cfg, "  [WARN] index.theme: %v\n", err)
+		fail("index.theme: %v", err)
 	} else {
 		logln(cfg, "  [OK] index.theme")
 	}
@@ -195,34 +202,36 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 		filepath.Join(home, ".config/gtk-4.0/settings.ini"),
 	} {
 		if err := updateGtkSettingsIni(cfg, iniPath); err != nil {
-			logf(cfg, "  [WARN] %s: %v\n", iniPath, err)
+			fail("%s: %v", iniPath, err)
 		}
 	}
 
 	// 5. LabWC/Openbox themerc
 	if err := applyOpenbox(cfg, s); err != nil {
-		logf(cfg, "  [WARN] openbox: %v\n", err)
+		fail("openbox: %v", err)
 	} else {
 		logln(cfg, "  [OK] openbox")
 	}
 
-	// 6. LabWC rc.xml (set theme name and icon theme)
-	if err := updateLabwcRcXml(cfg); err != nil {
-		logf(cfg, "  [WARN] labwc rc.xml: %v\n", err)
-	} else {
-		logln(cfg, "  [OK] labwc rc.xml")
+	// 6. Keep both compositor configs on the generated Orchis variant.
+	for _, path := range []string{cfg.LabwcRcXml, cfg.SartwcRcXml} {
+		if err := updateCompositorRcXml(cfg, path); err != nil {
+			fail("compositor rc.xml: %v", err)
+		} else {
+			logf(cfg, "  [OK] %s\n", path)
+		}
 	}
 
 	// 7. Mako
 	if err := applyMako(cfg, s); err != nil {
-		logf(cfg, "  [WARN] mako: %v\n", err)
+		fail("mako: %v", err)
 	} else {
 		logln(cfg, "  [OK] mako")
 	}
 
 	// 7b. LibreWolf/Firefox
 	if err := applyLibrewolf(cfg, s); err != nil {
-		logf(cfg, "  [WARN] librewolf: %v\n", err)
+		fail("librewolf: %v", err)
 	} else {
 		logln(cfg, "  [OK] librewolf")
 	}
@@ -231,14 +240,14 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 	// native messaging to theme LibreWolf private windows. The extension
 	// itself is a one-time install (see tools/firefox-extension/).
 	if err := applyFirefoxAccent(cfg, s); err != nil {
-		logf(cfg, "  [WARN] firefox accent: %v\n", err)
+		fail("firefox accent: %v", err)
 	} else {
 		logln(cfg, "  [OK] firefox accent")
 	}
 
 	// 7e. Sidebery (sidebar tab extension CSS fallback)
 	if err := applySidebery(cfg, s); err != nil {
-		logf(cfg, "  [WARN] sidebery: %v\n", err)
+		fail("sidebery: %v", err)
 	} else {
 		logln(cfg, "  [OK] sidebery")
 	}
@@ -246,12 +255,12 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 	// 8. Icon theme (if specified)
 	if cfg.IconTheme != "" {
 		if err := applyIconTheme(cfg); err != nil {
-			logf(cfg, "  [WARN] icon theme: %v\n", err)
+			fail("icon theme: %v", err)
 		} else {
 			logln(cfg, "  [OK] icon theme")
 		}
 		if err := recolorIconTheme(cfg, s); err != nil {
-			logf(cfg, "  [WARN] icon recolor: %v\n", err)
+			fail("icon recolor: %v", err)
 		} else {
 			logln(cfg, "  [OK] icon recolor")
 		}
@@ -260,7 +269,7 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 	// 8. Wallpaper (if specified)
 	if cfg.Wallpaper != "" {
 		if err := applyWallpaper(cfg, s); err != nil {
-			logf(cfg, "  [WARN] wallpaper: %v\n", err)
+			fail("wallpaper: %v", err)
 		} else {
 			logln(cfg, "  [OK] wallpaper")
 		}
@@ -272,7 +281,7 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 
 	// 10. Touch ferritebar config
 	if err := touchFerritebarConfig(cfg); err != nil {
-		logf(cfg, "  [WARN] ferritebar config: %v\n", err)
+		fail("ferritebar config: %v", err)
 	} else {
 		logln(cfg, "  [OK] ferritebar config")
 	}
@@ -281,7 +290,7 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 	// already makes a current ferritebar reload its theme in place.
 	if cfg.RestartFerritebar {
 		if err := restartFerritebar(cfg); err != nil {
-			logf(cfg, "  [WARN] ferritebar restart: %v\n", err)
+			fail("ferritebar restart: %v", err)
 		} else {
 			logln(cfg, "  [OK] ferritebar restart")
 		}
@@ -292,7 +301,7 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 	// mimic office hours while the phone stays dark, so a desktop apply must not
 	// repaint the phone (Fokus/DayLight follow that file). Removed 2026-11-26.
 
-	return nil
+	return errors.Join(failures...)
 }
 
 func applyKitty(cfg *Config, s *scheme.Base16) error {
@@ -327,95 +336,14 @@ func applyFuzzel(cfg *Config, s *scheme.Base16) error {
 }
 
 func applySyntectCurrentTheme(cfg *Config, s *scheme.Base16) error {
-	src, err := findSyntectThemeSource(cfg, s)
+	content, err := renderSyntectTheme(s)
 	if err != nil {
 		return err
 	}
-	if cfg.DryRun {
-		logf(cfg, "  Would copy %s -> %s\n", src, cfg.SyntectCurrent)
-		return nil
+	if err := editorContrastError(auditTmTheme(content)); err != nil {
+		return err
 	}
-
-	content, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("read tmTheme %s: %w", src, err)
-	}
-	content = normalizeTmThemeContrast(content, 4.5)
-
-	dir := filepath.Dir(cfg.SyntectCurrent)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return fmt.Errorf("mkdir %s: %w", dir, err)
-	}
-
-	if err := os.WriteFile(cfg.SyntectCurrent, content, 0644); err != nil {
-		return fmt.Errorf("write current tmTheme %s: %w", cfg.SyntectCurrent, err)
-	}
-
-	return nil
-}
-
-func normalizeTmThemeContrast(content []byte, minRatio float64) []byte {
-	text := string(content)
-	bg := firstPlistColor(text, "background")
-	defaultFg := firstPlistColor(text, "foreground")
-	if bg == "" || defaultFg == "" {
-		return content
-	}
-
-	foregroundRe := regexp.MustCompile(`(?s)(<key>foreground</key>\s*<string>)(#[0-9A-Fa-f]{6})(</string>)`)
-	normalized := foregroundRe.ReplaceAllStringFunc(text, func(match string) string {
-		parts := foregroundRe.FindStringSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
-		if contrastRatio(parts[2], bg) >= minRatio {
-			return match
-		}
-		return parts[1] + defaultFg + parts[3]
-	})
-
-	return []byte(normalized)
-}
-
-func firstPlistColor(content, key string) string {
-	re := regexp.MustCompile(`(?s)<key>` + regexp.QuoteMeta(key) + `</key>\s*<string>(#[0-9A-Fa-f]{6})</string>`)
-	match := re.FindStringSubmatch(content)
-	if len(match) != 2 {
-		return ""
-	}
-	return match[1]
-}
-
-func contrastRatio(fg, bg string) float64 {
-	l1 := relativeLuminance(fg)
-	l2 := relativeLuminance(bg)
-	if l1 < l2 {
-		l1, l2 = l2, l1
-	}
-	return (l1 + 0.05) / (l2 + 0.05)
-}
-
-func relativeLuminance(hex string) float64 {
-	hex = strings.TrimPrefix(hex, "#")
-	if len(hex) != 6 {
-		return 0
-	}
-	r := linearRGB(hex[0:2])
-	g := linearRGB(hex[2:4])
-	b := linearRGB(hex[4:6])
-	return 0.2126*r + 0.7152*g + 0.0722*b
-}
-
-func linearRGB(hex string) float64 {
-	v, err := strconv.ParseUint(hex, 16, 8)
-	if err != nil {
-		return 0
-	}
-	c := float64(v) / 255
-	if c <= 0.03928 {
-		return c / 12.92
-	}
-	return math.Pow((c+0.055)/1.055, 2.4)
+	return writeFile(cfg, cfg.SyntectCurrent, content)
 }
 
 func applyGtkSourceview5Current(cfg *Config, s *scheme.Base16) error {
@@ -423,77 +351,10 @@ func applyGtkSourceview5Current(cfg *Config, s *scheme.Base16) error {
 	if err != nil {
 		return err
 	}
+	if err := editorContrastError(auditGtkSourceview(content)); err != nil {
+		return err
+	}
 	return writeFile(cfg, cfg.GtkSourceview5Current, content)
-}
-
-func findSyntectThemeSource(cfg *Config, s *scheme.Base16) (string, error) {
-	themeDirs := syntectThemeDirs(cfg)
-	candidates := syntectThemeCandidates(cfg, s)
-
-	for _, dir := range themeDirs {
-		for _, candidate := range candidates {
-			path := filepath.Join(dir, candidate+".tmTheme")
-			if _, err := os.Stat(path); err == nil {
-				return path, nil
-			}
-		}
-	}
-
-	return "", fmt.Errorf(
-		"tmTheme not found for scheme %q (tried names: %s in dirs: %s)",
-		cfg.SelectedScheme,
-		strings.Join(candidates, ", "),
-		strings.Join(themeDirs, ", "),
-	)
-}
-
-func syntectThemeDirs(cfg *Config) []string {
-	dirs := []string{cfg.SyntectThemeDir}
-	if strings.Contains(cfg.SyntectThemeDir, "tmThemes") {
-		dirs = append(dirs, strings.Replace(cfg.SyntectThemeDir, "tmThemes", "tmthemes", 1))
-	}
-	if strings.Contains(cfg.SyntectThemeDir, "tmthemes") {
-		dirs = append(dirs, strings.Replace(cfg.SyntectThemeDir, "tmthemes", "tmThemes", 1))
-	}
-	return dedupeStrings(dirs)
-}
-
-func syntectThemeCandidates(cfg *Config, s *scheme.Base16) []string {
-	var raw []string
-
-	add := func(name string) {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			return
-		}
-		raw = append(raw, name)
-		raw = append(raw, strings.ReplaceAll(name, " ", "-"))
-		raw = append(raw, strings.ReplaceAll(name, "-", " "))
-		raw = append(raw, strings.ReplaceAll(name, " ", "_"))
-		raw = append(raw, strings.ReplaceAll(name, "_", " "))
-		raw = append(raw, strings.ToLower(name))
-	}
-
-	add(cfg.SelectedScheme)
-	if s != nil {
-		add(s.Name)
-	}
-
-	return dedupeStrings(raw)
-}
-
-func dedupeStrings(items []string) []string {
-	set := make(map[string]struct{}, len(items))
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		if _, exists := set[item]; exists {
-			continue
-		}
-		set[item] = struct{}{}
-		out = append(out, item)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // replaceIniSection replaces a [section] in INI content, or appends if not found
@@ -769,30 +630,6 @@ func applyOpenbox(cfg *Config, s *scheme.Base16) error {
 		return err
 	}
 	return writeFile(cfg, themercPath, content)
-}
-
-func updateLabwcRcXml(cfg *Config) error {
-	if cfg.DryRun {
-		logf(cfg, "  Would update theme name in: %s\n", cfg.LabwcRcXml)
-		return nil
-	}
-
-	content, err := os.ReadFile(cfg.LabwcRcXml)
-	if err != nil {
-		return fmt.Errorf("read rc.xml: %w", err)
-	}
-
-	// Replace <theme><name>...</name> with our theme name
-	// Match: <theme>...<name>something</name>
-	re := regexp.MustCompile(`(<theme>\s*\n\s*<name>)[^<]*(</name>)`)
-	newContent := re.ReplaceAllString(string(content), "${1}"+cfg.GtkThemeName+"${2}")
-
-	if string(content) == newContent {
-		// No change needed or pattern not found
-		return nil
-	}
-
-	return os.WriteFile(cfg.LabwcRcXml, []byte(newContent), 0644)
 }
 
 func applyIconTheme(cfg *Config) error {

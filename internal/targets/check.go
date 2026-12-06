@@ -8,6 +8,8 @@ package targets
 //
 //	kitty · fuzzel · mako · sidebery · librewolf · openbox/labWC themerc
 //
+// It also renders and checks the generated tmTheme and GtkSourceView XML.
+//
 // It does NOT cover GTK. The GTK theme is compiled Orchis SCSS; base16changer
 // steers ~10 accent variables and a relabelled neutral ramp, and sassc
 // computes every other colour (mix/transparentize/gradients) at build time.
@@ -51,6 +53,8 @@ type Finding struct {
 
 func (f Finding) String() string {
 	switch f.Rule {
+	case "render":
+		return fmt.Sprintf("%s render: %s", f.Target, f.Label)
 	case "distinct":
 		return fmt.Sprintf("%-9s %-18s %-42s dE76 %5.1f / dE00 %4.1f  (want >=%.0f / >=%.0f)  %s vs %s",
 			f.Target, f.Rule, f.Label, f.Got76, f.Got00, scheme.CIE76Min, scheme.CIEDE2000Min, f.A, f.B)
@@ -133,7 +137,7 @@ var kittyAnsiChromatic = []struct{ name, key string }{
 // Audit runs the render-layer checks for one parsed scheme.
 func Audit(s *scheme.Base16) *Report {
 	m := s.ToMap()
-	r := &Report{Scheme: s.Name, Variant: strings.TrimSpace(s.Variant)}
+	r := &Report{Scheme: s.Name, Variant: strings.TrimSpace(s.Variant), Findings: auditEditors(s)}
 
 	hx := func(key string) string {
 		v := strings.TrimSpace(m[key])

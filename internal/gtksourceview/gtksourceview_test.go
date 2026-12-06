@@ -40,7 +40,7 @@ func TestRenderV5Current(t *testing.T) {
 		`<style-scheme id="base16-test-scheme" _name="Base16 Test Scheme" version="1.0">`,
 		`<color name="base00" value="#000000" />`,
 		`<color name="base0A" value="#aaaaaa" />`,
-		`<style name="current-line-number"           foreground="base05" background="#rgba(0,0,0,0)" bold="true" />`,
+		`<style name="current-line-number"           foreground="#888888" background="#rgba(0,0,0,0)" bold="true" />`,
 		`<style name="def:keyword"                   foreground="#eeeeee" />`,
 	}
 	for _, check := range checks {

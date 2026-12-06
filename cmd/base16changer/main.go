@@ -230,7 +230,7 @@ func runCheck(cfg *targets.Config, schemeName, schemePath string) {
 		len(names), len(names)-failed-errored, failed, errored)
 	fmt.Println("(GTK/Orchis is not covered — see TASKBOARD-WCAG.md. Low-chroma schemes")
 	fmt.Println(" will report ANSI-slot collisions that may be intentional.)")
-	if failed > 0 {
+	if failed > 0 || errored > 0 {
 		os.Exit(1)
 	}
 }
@@ -242,7 +242,7 @@ func printCheckReport(rep *targets.Report) {
 	}
 	fmt.Printf("CHECK  %s  (%s)\n", rep.Scheme, variant)
 	if !rep.Failed() {
-		fmt.Println("  no findings across kitty · fuzzel · mako · sidebery · librewolf · openbox")
+		fmt.Println("  no findings across kitty · fuzzel · mako · sidebery · librewolf · openbox · tmTheme · GtkSourceView")
 		return
 	}
 	for _, f := range rep.Findings {

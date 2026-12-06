@@ -242,27 +242,6 @@ func (s *Base16) ToMap() map[string]string {
 		m["fuzzel-selection-hex"] = s.Palette.Base04
 	}
 
-	// AA-normalized variants of chromatic slots, for use as syntax-color
-	// foregrounds in gtk-sourceview5. If a slot fails WCAG AA against either
-	// the view background (base00) or the current-line background (base01),
-	// substitute the default foreground (base05). Mirrors the contrast
-	// normalization already performed by the tmTheme target.
-	chromatic := []struct{ name, hex string }{
-		{"base09", s.Palette.Base09},
-		{"base0A", s.Palette.Base0A},
-		{"base0B", s.Palette.Base0B},
-		{"base0C", s.Palette.Base0C},
-		{"base0D", s.Palette.Base0D},
-		{"base0E", s.Palette.Base0E},
-	}
-	for _, c := range chromatic {
-		aa := c.hex
-		if MinRatio(c.hex, s.Palette.Base00, s.Palette.Base01) < AAThreshold {
-			aa = s.Palette.Base05
-		}
-		m[c.name+"-aa-hex"] = aa
-	}
-
 	return m
 }
 
