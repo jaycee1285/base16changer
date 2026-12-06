@@ -1,7 +1,6 @@
 package targets
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jaycee1285/base16changer/internal/gtksourceview"
@@ -75,6 +75,12 @@ type Config struct {
 
 	// Ferritebar config to touch after apply
 	FerritebarConfig string
+
+	// RestartFerritebar kills and relaunches ferritebar after apply. Off by
+	// default: touching FerritebarConfig is enough for a ferritebar whose hot
+	// reload re-reads gtk.css and bounces the GTK and icon themes (ferritebar
+	// 2026-11-26). Keep it for older builds or a bar that is wedged.
+	RestartFerritebar bool
 
 	// Orchis theme output directory (e.g. ~/.local/share/themes)
 	OrchisDestDir string
@@ -271,85 +277,22 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 		logln(cfg, "  [OK] ferritebar config")
 	}
 
-	// 11. Restart ferritebar (same effect as Alt-k, then Alt-b in labwc)
-	if err := restartFerritebar(cfg); err != nil {
-		logf(cfg, "  [WARN] ferritebar restart: %v\n", err)
-	} else {
-		logln(cfg, "  [OK] ferritebar restart")
+	// 11. Restart ferritebar only when asked (-restart-bar). The touch above
+	// already makes a current ferritebar reload its theme in place.
+	if cfg.RestartFerritebar {
+		if err := restartFerritebar(cfg); err != nil {
+			logf(cfg, "  [WARN] ferritebar restart: %v\n", err)
+		} else {
+			logln(cfg, "  [OK] ferritebar restart")
+		}
 	}
 
-	// 12. Shared theme contract: ~/syncthing/themes/active.json (also written by the Fokus
-	// launcher on the phone; read by DayLight "Follow synced theme"). Last writer wins.
-	if err := applyActiveJSON(cfg, s); err != nil {
-		logf(cfg, "  [WARN] active.json: %v\n", err)
-	} else {
-		logln(cfg, "  [OK] active.json")
-	}
+	// No step writes ~/syncthing/themes/active.json. The desktop and the phone
+	// keep separate themes on purpose: the desktop often sits in light mode to
+	// mimic office hours while the phone stays dark, so a desktop apply must not
+	// repaint the phone (Fokus/DayLight follow that file). Removed 2026-11-26.
 
 	return nil
-}
-
-// applyActiveJSON writes the cross-device theme contract in the same shape the Fokus
-// launcher publishes (see ~/repos/FokusLauncher/traverse/synced-themes.md):
-// {version, name, file, mode, updatedAt, setBy, wallpaper, colors{background, foreground,
-// color0..15, surface, surfaceVariant, accent, variant}}. ANSI slots follow the base16 → ANSI
-// mapping DayLight and Fokus use. Accent = explicit `accent:` else base0D (ACCENT-COLORS.md).
-// Readers filter by device capability (a local ~/.config/theme-device.toml), not the writer.
-func applyActiveJSON(cfg *Config, s *scheme.Base16) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir := filepath.Join(home, "syncthing", "themes")
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return fmt.Errorf("%s not found; skipping", dir)
-	}
-	p := &s.Palette
-	ansi := []string{"base00", "base08", "base0B", "base0A", "base0D", "base0E", "base0C", "base05",
-		"base03", "base08", "base0B", "base0A", "base0D", "base0E", "base0C", "base07"}
-	colors := map[string]string{
-		"background":     p.Hex("base00"),
-		"foreground":     p.Hex("base05"),
-		"surface":        p.Hex("base01"),
-		"surfaceVariant": p.Hex("base02"),
-	}
-	for i, k := range ansi {
-		colors[fmt.Sprintf("color%d", i)] = p.Hex(strings.ToLower(k))
-	}
-	accent := p.Hex("base0d")
-	if s.Accent != "" {
-		accent = "#" + strings.TrimPrefix(s.Accent, "#")
-	}
-	colors["accent"] = accent
-	mode := "light"
-	if cfg.DarkMode {
-		mode = "dark"
-	}
-	colors["variant"] = mode
-	doc := map[string]any{
-		"version":   1,
-		"name":      s.Name,
-		"file":      nil,
-		"mode":      mode,
-		"updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
-		"setBy":     "base16changer",
-		"wallpaper": nil,
-		"colors":    colors,
-	}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	target := filepath.Join(dir, "active.json")
-	if cfg.DryRun {
-		logf(cfg, "  Would write %s\n", target)
-		return nil
-	}
-	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, target)
 }
 
 func applyKitty(cfg *Config, s *scheme.Base16) error {
@@ -1035,21 +978,108 @@ func touchFerritebarConfig(cfg *Config) error {
 
 func restartFerritebar(cfg *Config) error {
 	if cfg.DryRun {
-		logln(cfg, "  Would run: pkill ferritebar")
-		logln(cfg, "  Would run: ferritebar")
+		logln(cfg, "  Would stop running ferritebar (SIGTERM, wait up to 3s)")
+		logln(cfg, "  Would run: setsid -f ferritebar (detached, log to ~/.local/state/ferritebar.log)")
 		return nil
 	}
 
-	_ = run("pkill", "ferritebar")
-	time.Sleep(700 * time.Millisecond)
+	// Wait for the old bar to actually exit. A fixed sleep raced: when the old
+	// process was still up, the new launch handed its activation to it (GTK
+	// apps are single-instance) and exited, leaving the old bar in place.
+	if pids := liveFerritebarPIDs(); len(pids) > 0 {
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		if !waitFerritebarGone(3 * time.Second) {
+			for _, pid := range liveFerritebarPIDs() {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+			waitFerritebarGone(500 * time.Millisecond)
+		}
+	}
 
-	cmd := exec.Command("ferritebar")
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
+	// Launch fully detached. Before, the bar was our child with our stdout:
+	// run from the TUI it drew its logs over the alt screen, shared the
+	// terminal's session (closing the terminal killed the bar), and any caller
+	// waiting on our output waited for the bar too. `setsid -f` forks into a
+	// new session and exits, so the bar is reparented away from us and never
+	// becomes our zombie.
+	logPath := ferritebarLogPath()
+	_ = os.MkdirAll(filepath.Dir(logPath), 0755)
+	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0644)
+	if err != nil {
+		logFile = nil
+	}
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", os.DevNull, err)
+	}
+	defer devnull.Close()
+
+	cmd := exec.Command("setsid", "-f", "ferritebar")
+	cmd.Stdin = devnull
+	if logFile != nil {
+		defer logFile.Close()
+		cmd.Stdout = logFile
+		cmd.Stderr = logFile
+	}
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("start ferritebar: %w", err)
 	}
 	return nil
+}
+
+func ferritebarLogPath() string {
+	state := os.Getenv("XDG_STATE_HOME")
+	if state == "" {
+		home, _ := os.UserHomeDir()
+		state = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(state, "ferritebar.log")
+}
+
+// liveFerritebarPIDs lists running ferritebar processes, skipping zombies.
+// `pgrep ferritebar` also matches defunct entries (the session's autostart
+// leaves one behind), which would make any wait on it time out.
+func liveFerritebarPIDs() []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	self := os.Getpid()
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == self {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// Format: "pid (comm) state ...". comm is ".ferritebar-wra" under
+		// the Nix wrapper, so match on substring.
+		s := string(stat)
+		open, close := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || close < 0 || close+2 >= len(s) {
+			continue
+		}
+		if strings.Contains(s[open+1:close], "ferritebar") && s[close+2] != 'Z' {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func waitFerritebarGone(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if len(liveFerritebarPIDs()) == 0 {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return len(liveFerritebarPIDs()) == 0
 }
 
 func logf(cfg *Config, format string, args ...any) {

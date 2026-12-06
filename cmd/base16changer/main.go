@@ -26,6 +26,7 @@ func main() {
 		listWallpapers bool
 		dryRun         bool
 		checkFlag      bool
+		restartBar     bool
 	)
 
 	flag.StringVar(&schemeName, "scheme", "", "Name of the scheme (e.g., gruvbox-dark-medium)")
@@ -39,6 +40,7 @@ func main() {
 	flag.BoolVar(&listWallpapers, "list-wallpapers", false, "List available wallpapers")
 	flag.BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes")
 	flag.BoolVar(&checkFlag, "check", false, "Audit the render-layer tokens (contrast + distinguishability) for one scheme, or all schemes if none is named. Exits non-zero on any failure.")
+	flag.BoolVar(&restartBar, "restart-bar", false, "Kill and relaunch ferritebar after apply (only needed for ferritebar builds older than 2026-11-26, which cannot reload a theme in place)")
 	flag.Parse()
 
 	// Also accept scheme name as positional arg
@@ -48,6 +50,7 @@ func main() {
 
 	cfg := targets.DefaultConfig()
 	cfg.DryRun = dryRun
+	cfg.RestartFerritebar = restartBar
 	cfg.DarkMode = darkMode
 	cfg.IconTheme = iconTheme
 	cfg.Wallpaper = wallpaper
