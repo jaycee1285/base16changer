@@ -15,7 +15,7 @@ type Base16 struct {
 	Name    string `yaml:"name"`
 	Author  string `yaml:"author"`
 	Variant string `yaml:"variant"` // "light" or "dark"
-	Accent  string `yaml:"accent"`  // optional override hex (without #), falls back to base0D
+	Accent  string `yaml:"accent"`  // optional override hex (without #); explicit accents are always used verbatim
 	Palette Colors `yaml:"palette"`
 }
 
@@ -71,19 +71,22 @@ func Parse(path string) (*Base16, error) {
 	return &scheme, nil
 }
 
-// autoPromoteAccent runs after Parse() and replaces the scheme's accent if it
-// fails WCAG AA against base00 or base01 — see internal/scheme/contrast.go.
-// If accent is empty, default to base0D first so the AA check has something
-// to evaluate (this matches the existing ToMap() fallback). Stderr-warns on
-// any promotion so the user sees it during a render.
+// autoPromoteAccent runs after Parse(). An explicit `accent:` field always
+// wins verbatim — author intent is preserved, even when another palette color
+// has more contrast (matches FokusLauncher's SyncedTheme rule). Only the
+// implicit base0D fallback is ever swapped, and only when it fails 3:1
+// (WCAG AA's non-text / large-text floor) against base00 or base01 — see
+// internal/scheme/contrast.go. Stderr-warns on any swap so the user sees it
+// during a render.
 func (s *Base16) autoPromoteAccent() {
 	if s == nil {
 		return
 	}
-	original := s.Accent
-	if original == "" {
-		original = s.Palette.Base0D
+	// Explicit accent: never promoted.
+	if s.Accent != "" {
+		return
 	}
+	original := s.Palette.Base0D
 	promoted, _, replaced := promoteAccent(original, s.Palette)
 	if replaced {
 		warnAccentPromoted(s.Name, original, promoted)

@@ -1,105 +1,42 @@
-# base16-accent (Firefox / LibreWolf)
+# Live Base16 browser palette
 
-Themes private windows with the current base16changer accent. Two paths:
+base16changer publishes `~/syncthing/theme-<lowercase-hostname>.json` on each apply: `theme-zed.json` on Zed, `theme-sed.json` on Sed. It uses the phone publisher's version-1 shape (name, file, mode, timestamp, writer, wallpaper and complete Base16/ANSI colors), preserving explicit accent and keeping the phone's `themes/active.json` independent. `BASE16_THEME_FILE` or `-theme-file` overrides the desktop path.
 
-## Path 1 — userChrome only (try this first)
+Two consumers use that one snapshot:
 
-base16changer already writes `~/.config/base16changer/librewolf/colors.css`,
-which is your `userChrome.css`. As of T5, that file includes a
-`:root[privatebrowsingmode="temporary"]` block that re-asserts the scheme's
-accent over Firefox's forced private-window styling, with `!important`.
+- Installed AutoConfig code runs `base16changer -browser-watch` and swaps generated user stylesheets in open normal/private windows. It retains Parfait layout and refreshes the custom palette, including Parfait's own surface tokens.
+- The optional `base16-accent` extension runs `base16changer -browser-host` over a persistent native port, updates Firefox's Theme API and sends exact sidebar colors to Sidebery VaultAdd. The fork pulls the current palette when a sidebar opens. Existing saved custom CSS remains separate.
 
-If your `toolkit.legacyUserProfileCustomizations.stylesheets` is `true` (it
-already is if userChrome is being applied to normal windows), private windows
-just work after the next theme apply. **Open a private window after a
-`base16changer -path <scheme>` and check the URL bar.** If the text is
-legible against the dark gray field, you're done; ignore the rest of this
-file.
+The browser owns its helper processes; no server or system service is required. Atomic replacement, ordinary file writes, reconnect, malformed-file retention and stdin EOF are handled. The privileged loader requires one initial restart; subsequent palette changes do not.
 
-If LibreWolf's internal incognito CSS is winning the cascade fight (URL bar
-still rendering forced-dark text), continue to Path 2.
+## Nix installation
 
-## Path 2 — install the .xpi
+`flake.lib.librewolfWithLiveTheme { pkgs = ...; }` composes the loader with the wrapped LibreWolf package's existing AutoConfig. It preserves LibreWolf preference files and policies, adjusts AutoConfig sandboxing for the installed code, and packages the native host. Set profile preference `base16changer.live = true` to opt in. No profile-supplied JavaScript is loaded.
 
-Pre-built: `tools/firefox-extension/base16-accent.xpi` (1.5K).
+The package provides:
 
-```sh
-# 1. Install the extension.
-#    LibreWolf: about:addons → ⚙ → Install Add-on From File →
-#               pick tools/firefox-extension/base16-accent.xpi
-#    Firefox stock: requires xpinstall.signatures.required=false in
-#                   about:config (Developer/Nightly only) OR self-signing.
-#    LibreWolf permits unsigned .xpi installs out of the box.
+- `share/base16changer/firefox/base16-accent.xpi` — install by hand in LibreWolf.
+- `lib/mozilla/native-messaging-hosts/base16accent.json` — declare through Home Manager or nativeMessagingHosts.
+- Installed loader/module under `share/base16changer/firefox/`.
 
-# 2. Native messaging host — one-time symlink (same pattern as VaultAdd).
-mkdir -p ~/.librewolf/native-messaging-hosts
-ln -sf "$PWD/tools/firefox-extension/native-host/base16accent.json" \
-       ~/.librewolf/native-messaging-hosts/base16accent.json
-chmod +x tools/firefox-extension/native-host/base16-accent-host.sh
-# For Firefox proper:
-# ln -sf .../base16accent.json ~/.mozilla/native-messaging-hosts/base16accent.json
+The companion config now installs the packaged bridge and the accepted local Sidebery XPI through ExtensionSettings. Manual installation is optional when using that config.
 
-# 3. Verify.
-ls ~/.config/base16changer/accent.json   # written by base16changer
-nix develop -c base16changer -path "/home/john/.local/share/themes/Catppuccin Latte.yml"
-# Open a private window in LibreWolf — the URL bar / toolbar text should
-# render in the scheme's accent.
-```
+A stale user-level native host can override the packaged registration. The companion config change replaces the old broken registration. Allow the bridge and Sidebery in private windows if you want their extension features there; the chrome loader itself also handles private windows.
 
-That's it. Nothing else to maintain. base16changer writes `accent.json` on
-every theme change; the extension reads it fresh on every private-window
-open. No extension reload, no browser restart.
+The companion config's flake input must point to the updated base16changer source/package before using its new `lib` output. Update that input after publishing, or use a local path input while developing. No release was published by the prototype.
 
-## Rebuilding the .xpi
+## Manual extension/host installation
 
-The `.xpi` is committed in the repo. If you change `manifest.json` or
-`background.js`, regenerate it:
+Build the updated CLI and put it on PATH, install `base16-accent.xpi`, and register `native-host/base16accent.json` under LibreWolf's native-messaging-hosts. Its path assumes this checkout is `~/repos/base16changer`; adjust it for other locations. The host script must be executable. `BASE16CHANGER_BIN` can select a particular compiled CLI. This installs the Theme API/Sidebery bridge; the privileged chrome loader additionally needs the composed application package.
 
-```sh
-nix develop -c scripts/build-firefox-extension.sh
-```
+Rebuild the extension with `scripts/build-firefox-extension.sh`. Only manifest.json and background.js go in the XPI. The privileged module is separately installed by Nix.
 
-The script uses the system's 7zip (`7z a -tzip`) — `.xpi` is just a renamed
-zip.
+## Development
 
-## Why not a pure-extension solution?
+`-browser-only -path <scheme.yaml> -theme-file <test.json>` emits browser outputs and a snapshot without touching other desktop targets. Use an isolated HOME as the legacy browser CSS/accent outputs still live under that home. `-dry-run` performs no writes. `-browser-watch` emits newline-delimited browser payloads; `-browser-host` emits native-messaging frames. Both require stdin to stay open and exit on EOF.
 
-Reading a file outside the WebExtension sandbox (any local path) requires
-**either** native messaging **or** the `file://` URL scheme, and Firefox
-WebExtensions can't fetch `file://` URLs. So if you want the extension to
-update without re-install on every theme change, native messaging is the
-only path. The host setup is one symlink + one chmod — same pattern your
-VaultAdd extension uses.
+`base16changer.diagnostics = true` writes rendered window samples to the test profile's `base16-live-status.json`. This is opt-in and off for normal profiles. The standalone browser-theme proof includes the launcher, automated smoke and separate test-only Sidebery probe.
 
-The userChrome path (Path 1) avoids the extension entirely. Whether it works
-depends on Firefox version: if the cascade fight goes our way, you don't
-need this extension at all.
+## Source patterns
 
-## Files
-
-- `manifest.json`, `background.js` — the WebExtension source.
-- `base16-accent.xpi` — the built artifact you install.
-- `native-host/base16accent.json` — host manifest (registered via the
-  symlink above).
-- `native-host/base16-accent-host.sh` — host script that reads accent.json
-  and frames the response.
-
-## payload contract
-
-`~/.config/base16changer/accent.json` is written by base16changer on every
-theme apply:
-
-```json
-{
-  "accent": "#d20f39",
-  "private_accent": "#df8e1d",
-  "variant": "light",
-  "scheme": "Catppuccin Latte"
-}
-```
-
-`private_accent` is the same as `accent` unless `accent` fails WCAG AA
-against Firefox's forced private-window field bg `#42414d`, in which case
-base16changer pre-falls-back to the slot with the best worst-case ratio
-across the two forced surfaces (typically a yellow / orange / lavender,
-whichever the palette has).
+The user stylesheet swap follows [Omafire](https://github.com/anthonyhab/omafire)'s MIT live palette approach. Native port streaming follows [VannRR's MIT bridge](https://github.com/VannRR/omarchy-firefox-theme), without its Material palette generation. Colors continue to come from base16changer's own resolved scheme and contrast rules.

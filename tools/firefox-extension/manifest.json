@@ -1,12 +1,12 @@
 {
   "manifest_version": 2,
   "name": "base16-accent",
-  "version": "0.1.0",
-  "description": "Themes LibreWolf/Firefox private windows with the current base16changer accent. Reads the accent through native messaging on each private-window open, so theme changes propagate without reloading the extension.",
-  "permissions": ["nativeMessaging", "windows", "theme"],
+  "version": "0.2.0",
+  "description": "Follows this machine's Base16 palette live in browser windows and Sidebery VaultAdd.",
+  "permissions": ["nativeMessaging", "theme"],
   "background": {
     "scripts": ["background.js"],
-    "persistent": false
+    "persistent": true
   },
   "browser_specific_settings": {
     "gecko": {

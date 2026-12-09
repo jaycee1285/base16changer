@@ -81,6 +81,8 @@ Run a normal theme apply from the TUI:
 ```
 
 Then pick a scheme/wallpaper and apply. The app updates `rc.xml`, runs
-`labwc -r`, and restarts ferritebar. If LabWC still shows old button masks,
+`labwc -r`, and touches ferritebar's config, which makes ferritebar reload its
+theme in place (pass `-restart-bar` to kill and relaunch it instead, for a
+ferritebar older than 2026-11-26). If LabWC still shows old button masks,
 restart LabWC or log out/in; some decoration assets may be cached more strongly
 than plain colors.

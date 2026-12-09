@@ -15,8 +15,16 @@ import (
 
 // AAThreshold is the WCAG 2.1 AA minimum contrast for normal text. base16changer
 // applies it to every role (no large-text or UI-component carve-outs — see
-// TASKBOARD-WCAG.md decision log).
+// TASKBOARD-WCAG.md decision log). Used by the -check audit and the per-slot
+// -aa-hex syntax color picks; NOT the accent swap, see AccentSwapThreshold.
 const AAThreshold = 4.5
+
+// AccentSwapThreshold is the WCAG AA floor for large text and non-text UI
+// components (borders, glyphs, highlights — the roles an accent actually
+// plays). The implicit base0D fallback swaps to another chromatic slot only
+// when it fails even this; an explicit `accent:` field never swaps at all.
+// Parity rule: FokusLauncher's SyncedTheme uses this same gate.
+const AccentSwapThreshold = 3.0
 
 func srgbChannelToLinear(c float64) float64 {
 	cs := c / 255.0
@@ -65,12 +73,14 @@ func passesAA(a, b string) bool {
 	return !math.IsNaN(r) && r >= AAThreshold
 }
 
-// promoteAccent picks a replacement accent when the supplied accent fails AA
-// on either base00 or base01. It scans chromatic slots and picks the one with
-// the highest worst-case ratio across both surfaces; if no candidate clears
-// AA on both, it picks the candidate that most improves the worst case
-// relative to the original. Returns the original unchanged when no candidate
-// strictly improves on it (so we never make legibility worse).
+// promoteAccent picks a replacement for the *implicit* base0D fallback when
+// it fails AccentSwapThreshold on either base00 or base01. It scans chromatic
+// slots and picks the one with the highest worst-case ratio across both
+// surfaces; if no candidate clears the threshold on both, it picks the
+// candidate that most improves the worst case relative to the original.
+// Returns the original unchanged when no candidate strictly improves on it
+// (so we never make legibility worse). Explicit `accent:` fields never reach
+// here — parse.go keeps them verbatim.
 //
 // Returns (newAccent, oldAccent, replaced).
 func promoteAccent(accent string, p Colors) (string, string, bool) {
@@ -78,8 +88,8 @@ func promoteAccent(accent string, p Colors) (string, string, bool) {
 		return accent, accent, false
 	}
 	origMin := minRatio(accent, p.Base00, p.Base01)
-	// Already fine — both surfaces clear AA.
-	if origMin >= AAThreshold {
+	// Already fine — both surfaces clear the swap threshold.
+	if origMin >= AccentSwapThreshold {
 		return accent, accent, false
 	}
 	// Priority order: warm/saturated colour slots first, blue last (since
@@ -133,7 +143,7 @@ func minRatio(fg, a, b string) float64 {
 // changed. The format is greppable for log aggregators.
 func warnAccentPromoted(scheme, from, to string) {
 	fmt.Fprintf(os.Stderr,
-		"base16changer: accent auto-promoted scheme=%q from=#%s to=#%s reason=AA-fail-on-base00/01\n",
+		"base16changer: accent auto-promoted scheme=%q from=#%s to=#%s reason=swap-3to1-fail-on-base00/01\n",
 		scheme, from, to,
 	)
 }

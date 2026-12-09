@@ -1,7 +1,7 @@
 {
   "name": "base16accent",
-  "description": "Returns the current base16changer accent for the base16-accent WebExtension.",
-  "path": "/home/john/.local/bin/base16-accent-host.sh",
+  "description": "Streams this machine's current Base16 palette.",
+  "path": "/home/john/repos/base16changer/tools/firefox-extension/native-host/base16-accent-host.sh",
   "type": "stdio",
   "allowed_extensions": ["base16-accent@base16changer.local"]
 }

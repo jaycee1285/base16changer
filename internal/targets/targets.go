@@ -22,6 +22,9 @@ type Config struct {
 	// Scheme directories
 	SchemesDir     string // Path to base16 schemes (YAML files)
 	SelectedScheme string
+	// DesktopThemeJSON is per-machine so a desktop apply never changes the phone palette.
+	DesktopThemeJSON string
+	BrowserOnly      bool // Publish browser outputs without touching other desktop targets.
 
 	// Target config paths
 	KittyThemeConf        string // ~/.config/kitty/current-theme.conf
@@ -114,6 +117,7 @@ func DefaultConfig() *Config {
 		LibrewolfCSS:          filepath.Join(home, ".config/base16changer/librewolf/colors.css"),
 		FirefoxAccentJSON:     filepath.Join(home, ".config/base16changer/accent.json"),
 		SideberyCSS:           filepath.Join(home, ".config/base16changer/sidebery/styles.css"),
+		DesktopThemeJSON:      defaultDesktopThemePath(home),
 		FerritebarConfig:      filepath.Join(home, ".config/ferritebar/config.toml"),
 		OrchisDestDir:         filepath.Join(home, ".local/share/themes"),
 	}
@@ -122,6 +126,9 @@ func DefaultConfig() *Config {
 // Apply applies a base16 scheme to all targets
 func Apply(cfg *Config, s *scheme.Base16) error {
 	logf(cfg, "Applying scheme: %s\n", s.Name)
+	if cfg.BrowserOnly {
+		return ApplyBrowser(cfg, s)
+	}
 	if err := editorContrastError(auditEditors(s)); err != nil {
 		return fmt.Errorf("generate editor themes: %w", err)
 	}
@@ -296,10 +303,13 @@ func Apply(cfg *Config, s *scheme.Base16) error {
 		}
 	}
 
-	// No step writes ~/syncthing/themes/active.json. The desktop and the phone
-	// keep separate themes on purpose: the desktop often sits in light mode to
-	// mimic office hours while the phone stays dark, so a desktop apply must not
-	// repaint the phone (Fokus/DayLight follow that file). Removed 2026-11-26.
+	// Publish only after the desktop outputs are ready. Each machine owns its
+	// snapshot; the phone's themes/active.json deliberately remains independent.
+	if err := PublishDesktopTheme(cfg, s); err != nil {
+		fail("desktop theme: %v", err)
+	} else {
+		logln(cfg, "  [OK] desktop theme")
+	}
 
 	return errors.Join(failures...)
 }
@@ -533,31 +543,7 @@ func applyLibrewolf(cfg *Config, s *scheme.Base16) error {
 func applyFirefoxAccent(cfg *Config, s *scheme.Base16) error {
 	m := s.ToMap()
 	accent := "#" + m["accent-hex"]
-	private := accent
-	const ffPrivField = "#42414d"
-	const ffPrivChrome = "#1c1b22"
-	if scheme.MinRatio(accent, ffPrivField, ffPrivChrome) < scheme.AAThreshold {
-		// Pick the slot with the best worst-case ratio against FF's two
-		// forced private surfaces. base05/06/07 are nominally "fg" slots
-		// but some themes (e.g. Catppuccin) repurpose base07 as a chromatic
-		// accent — so we can't blindly assume base07 is light. Scanning
-		// gives the right answer for any palette.
-		candidates := []string{
-			"#" + m["base07-hex"], "#" + m["base06-hex"], "#" + m["base05-hex"],
-			"#" + m["base0A-hex"], "#" + m["base0B-hex"], "#" + m["base0C-hex"],
-			"#" + m["base0D-hex"], "#" + m["base0E-hex"],
-		}
-		best := private
-		bestMin := scheme.MinRatio(private, ffPrivField, ffPrivChrome)
-		for _, c := range candidates {
-			r := scheme.MinRatio(c, ffPrivField, ffPrivChrome)
-			if r > bestMin {
-				bestMin = r
-				best = c
-			}
-		}
-		private = best
-	}
+	private := privateAccent(m)
 	variant := s.Variant
 	if variant == "" {
 		// Older schemes may omit the field; infer from base00 luminance.

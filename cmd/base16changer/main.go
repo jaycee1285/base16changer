@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/jaycee1285/base16changer/internal/scheme"
@@ -27,6 +30,10 @@ func main() {
 		dryRun         bool
 		checkFlag      bool
 		restartBar     bool
+		themeFile      string
+		browserOnly    bool
+		browserWatch   bool
+		browserHost    bool
 	)
 
 	flag.StringVar(&schemeName, "scheme", "", "Name of the scheme (e.g., gruvbox-dark-medium)")
@@ -41,6 +48,10 @@ func main() {
 	flag.BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes")
 	flag.BoolVar(&checkFlag, "check", false, "Audit the render-layer tokens (contrast + distinguishability) for one scheme, or all schemes if none is named. Exits non-zero on any failure.")
 	flag.BoolVar(&restartBar, "restart-bar", false, "Kill and relaunch ferritebar after apply (only needed for ferritebar builds older than 2026-11-26, which cannot reload a theme in place)")
+	flag.StringVar(&themeFile, "theme-file", "", "Desktop theme snapshot (default BASE16_THEME_FILE or ~/syncthing/theme-<hostname>.json)")
+	flag.BoolVar(&browserOnly, "browser-only", false, "Write browser CSS/accent and desktop snapshot only; do not change other desktop targets")
+	flag.BoolVar(&browserWatch, "browser-watch", false, "Stream live browser palettes as JSON lines until stdin closes")
+	flag.BoolVar(&browserHost, "browser-host", false, "Stream live browser palettes using native messaging framing until stdin closes")
 	flag.Parse()
 
 	// Also accept scheme name as positional arg
@@ -54,6 +65,23 @@ func main() {
 	cfg.DarkMode = darkMode
 	cfg.IconTheme = iconTheme
 	cfg.Wallpaper = wallpaper
+	cfg.BrowserOnly = browserOnly
+	if themeFile != "" {
+		cfg.DesktopThemeJSON = themeFile
+	}
+	if browserWatch || browserHost {
+		if browserWatch && browserHost {
+			fmt.Fprintln(os.Stderr, "choose -browser-watch or -browser-host")
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := targets.WatchBrowser(ctx, cfg.DesktopThemeJSON, os.Stdin, os.Stdout, os.Stderr, browserHost); err != nil {
+			fmt.Fprintln(os.Stderr, "base16 browser:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if schemesDir != "" {
 		cfg.SchemesDir = schemesDir
 	}
@@ -82,6 +110,10 @@ func main() {
 
 	// If no scheme specified, launch TUI
 	if schemeName == "" && schemePath == "" {
+		if browserOnly {
+			fmt.Fprintln(os.Stderr, "-browser-only requires -path or a scheme name")
+			os.Exit(2)
+		}
 		runTUI(cfg)
 		return
 	}
@@ -131,6 +163,7 @@ func runCLI(cfg *targets.Config, schemeName, schemePath string) {
 	}
 
 	// Parse scheme
+	cfg.SelectedScheme = schemeFile
 	s, err := scheme.Parse(schemeFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

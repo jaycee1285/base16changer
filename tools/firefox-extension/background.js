@@ -1,66 +1,96 @@
-// base16-accent — themes LibreWolf private windows with the current
-// base16changer accent. Reads the accent fresh via native messaging on every
-// private-window open, so theme changes apply immediately without an
-// extension reload.
-//
-// Native messaging host: `base16accent` (see ../native-host/).
-// Payload contract: { accent, private_accent, variant, scheme }.
-//
-// FF forces a dark UI in private windows; the accent is the only readable
-// scheme-derived colour against those forced surfaces. `private_accent` is
-// the same as `accent` unless the accent fails AA on FF's forced field bg
-// (#42414d), in which case base16changer pre-falls-back to base07.
+// One browser-owned native connection follows this machine's theme snapshot.
+const HOST = "base16accent";
+const SIDEBERY = "sidebery-vaultadd@jaycee1285";
+let latest = null;
+let port = null;
+let reconnectTimer = null;
+let reconnectDelay = 500;
+let stopping = false;
+let applying = Promise.resolve();
+let windowRetryTimer = null;
 
-const FF_PRIV_BG       = "#1c1b22";
-const FF_PRIV_TOOLBAR  = "#2b2a33";
-const FF_PRIV_FIELD_BG = "#42414d";
-
-async function readAccent() {
+async function themeWindow(win, payload) {
   try {
-    const reply = await browser.runtime.sendNativeMessage("base16accent", {});
-    if (reply && typeof reply === "object" && reply.private_accent) {
-      return reply.private_accent;
-    }
-    if (reply && typeof reply === "object" && reply.accent) {
-      return reply.accent;
-    }
-  } catch (e) {
-    console.error("base16-accent: native messaging failed:", e);
+    await browser.theme.update(win.id, win.incognito ? payload.privateTheme : payload.theme);
+    return true;
+  } catch (error) {
+    // A window closing during an apply must not block every other window.
+    const stillOpen = await browser.windows.get(win.id).then(() => true, () => false);
+    if (!stillOpen) return true;
+    console.error("base16changer: window palette", win.id, error);
+    return false;
   }
-  return null;
 }
 
-async function applyToWindow(windowId) {
-  const fg = await readAccent();
-  if (!fg) return;
-  await browser.theme.update(windowId, {
-    colors: {
-      frame:                FF_PRIV_BG,
-      tab_background_text:  fg,
-      toolbar:              FF_PRIV_TOOLBAR,
-      toolbar_text:         fg,
-      toolbar_field:        FF_PRIV_FIELD_BG,
-      toolbar_field_text:   fg,
-      toolbar_field_focus:  FF_PRIV_FIELD_BG,
-      popup:                FF_PRIV_BG,
-      popup_text:           fg,
-      tab_line:             fg,
-      tab_loading:          fg,
-      icons:                fg,
-    },
+async function apply(payload) {
+  if (stopping) return;
+  if (payload?.version !== 1 || !["light", "dark"].includes(payload.mode) ||
+      typeof payload.name !== "string" || typeof payload.sideberyCSS !== "string" ||
+      !payload.theme?.colors || !payload.privateTheme?.colors) throw new Error("invalid native palette");
+  const wins = await browser.windows.getAll();
+  let retry = false;
+  for (const win of wins) {
+    if (!await themeWindow(win, payload)) retry = true;
+  }
+  latest = payload;
+  reconnectDelay = 500;
+  // Sidebery pulls this cache when a sidebar opens after the update.
+  await browser.runtime.sendMessage(SIDEBERY, {
+    type: "BASE16_PALETTE", version: 1, name: payload.name,
+    mode: payload.mode, sideberyCSS: payload.sideberyCSS,
+  }).catch(() => {});
+  clearTimeout(windowRetryTimer);
+  if (retry && !stopping) {
+    windowRetryTimer = setTimeout(() => {
+      applying = applying.then(() => latest && apply(latest)).catch(error => console.error("base16changer:", error));
+    }, 1000);
+  }
+}
+
+function connect() {
+  if (stopping) return;
+  try {
+    port = browser.runtime.connectNative(HOST);
+    port.onMessage.addListener(payload => {
+      applying = applying.then(() => apply(payload)).catch(error => console.error("base16changer:", error));
+    });
+    port.onDisconnect.addListener(() => {
+      console.warn("base16changer: native host disconnected", browser.runtime.lastError?.message || "");
+      port = null;
+      if (!stopping) {
+        reconnectTimer = setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+      }
+    });
+  } catch (error) {
+    console.error("base16changer: native connect", error);
+    reconnectTimer = setTimeout(connect, reconnectDelay);
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+  }
+}
+
+browser.windows.onCreated.addListener(win => {
+  applying = applying.then(async () => {
+    if (stopping) return;
+    if (latest && !await themeWindow(win, latest) && !stopping) {
+      clearTimeout(windowRetryTimer);
+      windowRetryTimer = setTimeout(() => {
+        applying = applying.then(() => latest && apply(latest)).catch(error => console.error("base16changer:", error));
+      }, 1000);
+    }
+  }).catch(error => console.error("base16changer: new window", error));
+});
+browser.runtime.onMessageExternal.addListener((message, sender) => {
+  if (sender.id !== SIDEBERY || message?.type !== "BASE16_GET_PALETTE") return undefined;
+  return Promise.resolve(latest && {
+    type: "BASE16_PALETTE", version: 1, name: latest.name,
+    mode: latest.mode, sideberyCSS: latest.sideberyCSS,
   });
-}
-
-browser.windows.onCreated.addListener(async (w) => {
-  if (w.incognito) await applyToWindow(w.id);
 });
-
-// On install / browser startup, theme any already-open private windows.
-browser.runtime.onStartup.addListener(async () => {
-  const wins = await browser.windows.getAll();
-  for (const w of wins) if (w.incognito) await applyToWindow(w.id);
+window.addEventListener("unload", () => {
+  stopping = true;
+  clearTimeout(reconnectTimer);
+  clearTimeout(windowRetryTimer);
+  port?.disconnect();
 });
-browser.runtime.onInstalled.addListener(async () => {
-  const wins = await browser.windows.getAll();
-  for (const w of wins) if (w.incognito) await applyToWindow(w.id);
-});
+connect();
