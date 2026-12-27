@@ -2,3 +2,5 @@ result
 wcag-reports/
 TASKBOARD-WCAG.md
 scratchpad.md
+# Symlink into ~/syncthing/repos/base16changer/ (the board's source of truth); it dangles anywhere else.
+TASKBOARD.md
