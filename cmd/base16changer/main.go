@@ -126,7 +126,9 @@ func runTUI(cfg *targets.Config) {
 	cfg.Quiet = true
 	m := ui.New(cfg)
 	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
+	_, err := p.Run()
+	m.RestorePreview()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "base16changer error:", err)
 		os.Exit(1)
 	}

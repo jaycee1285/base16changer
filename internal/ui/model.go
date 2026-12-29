@@ -67,9 +67,10 @@ func (d compactDelegate) Render(w io.Writer, m list.Model, index int, listItem l
 }
 
 type dataLoadedMsg struct {
-	schemes []string
-	icons   []string
-	walls   []string
+	palettes map[string]*scheme.Base16
+	schemes  []string
+	icons    []string
+	walls    []string
 }
 
 type applyDoneMsg struct{ err error }
@@ -84,6 +85,10 @@ type Selections struct {
 }
 
 type Model struct {
+	query    string
+	editing  bool
+	variant  int
+	preview  *terminalPreview
 	active   tab // Currently focused panel (title row)
 	expanded tab // Which panel is expanded (-1 = none)
 	inList   bool
@@ -92,9 +97,10 @@ type Model struct {
 	width    int
 	height   int
 
-	schemes []string
-	icons   []string
-	walls   []string
+	palettes map[string]*scheme.Base16
+	schemes  []string
+	icons    []string
+	walls    []string
 
 	cfg      *targets.Config
 	selected Selections
@@ -107,6 +113,7 @@ func New(cfg *targets.Config) Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Line
 	m := Model{
+		preview:  &terminalPreview{out: os.Stdout},
 		active:   tabSchemes,
 		expanded: -1,
 		inList:   false,
@@ -120,7 +127,7 @@ func New(cfg *targets.Config) Model {
 	for t := tabSchemes; t < tabCount; t++ {
 		l := list.New([]list.Item{}, del, maxWidth-6, 8)
 		l.SetShowStatusBar(false)
-		l.SetFilteringEnabled(true)
+		l.SetFilteringEnabled(t != tabSchemes)
 		l.SetShowHelp(false)
 		l.SetShowTitle(false)
 		l.SetShowPagination(true)
@@ -144,10 +151,17 @@ func loadDataCmd(cfg *targets.Config) tea.Cmd {
 			// Default - scan all standard locations
 			schemes = targets.ScanAllSchemes()
 		}
+		palettes := make(map[string]*scheme.Base16, len(schemes))
+		for _, name := range schemes {
+			if path, err := resolveSchemePath(cfg, name); err == nil {
+				palettes[name], _ = scheme.Parse(path)
+			}
+		}
 		return dataLoadedMsg{
-			schemes: schemes,
-			icons:   targets.ScanIconThemes(),
-			walls:   targets.ScanWallpapers(),
+			palettes: palettes,
+			schemes:  schemes,
+			icons:    targets.ScanIconThemes(),
+			walls:    targets.ScanWallpapers(),
 		}
 	}
 }
@@ -171,7 +185,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "Ready"
 		m.loaded = true
 
-		m.lists[tabSchemes] = rebuildList(m.lists[tabSchemes], msg.schemes)
+		m.palettes = msg.palettes
+		m.filterSchemes()
 		m.lists[tabIcons] = rebuildList(m.lists[tabIcons], msg.icons)
 		m.lists[tabWalls] = rebuildList(m.lists[tabWalls], msg.walls)
 		return m, nil
@@ -181,16 +196,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = "Apply failed: " + firstLine(msg.err.Error())
 		} else {
-			m.status = "Applied successfully!"
+			if m.cfg.DryRun {
+				m.status = "Dry run complete"
+			} else {
+				m.status = "Applied successfully!"
+			}
 		}
 		return m, nil
 
 	case tea.KeyMsg:
 		k := msg.String()
 
+		if m.inList && m.expanded == tabSchemes && m.schemeKey(msg) {
+			return m, nil
+		}
 		// Global keys
 		switch k {
 		case "ctrl+c", "q":
+			m.RestorePreview()
 			return m, tea.Quit
 		case "d":
 			m.selected.DarkMode = !m.selected.DarkMode
@@ -202,6 +225,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "a":
+			if m.preview.active {
+				it, ok := m.lists[tabSchemes].SelectedItem().(item)
+				if !ok {
+					m.RestorePreview()
+					return m, nil
+				}
+				if it.title != m.selected.Scheme {
+					m = m.selectCurrentItem()
+				}
+				m.RestorePreview()
+			}
 			if m.applying || m.selected.Scheme == "" {
 				if m.selected.Scheme == "" {
 					m.status = "Select a scheme first"
@@ -222,15 +256,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				m = m.selectCurrentItem()
 				return m, nil
-			case "up", "down", "j", "k", "pgup", "pgdown", "home", "end":
-				l := m.lists[m.expanded]
-				l, cmd = l.Update(msg)
-				m.lists[m.expanded] = l
-				return m, cmd
 			default:
 				l := m.lists[m.expanded]
 				l, cmd = l.Update(msg)
 				m.lists[m.expanded] = l
+				m.refreshPreview()
 				return m, cmd
 			}
 		} else {
@@ -349,7 +379,7 @@ func (m Model) resizeLists() Model {
 	if m.width <= 0 || m.height <= 0 {
 		return m
 	}
-	listHeight := m.height - 16
+	listHeight := m.height - 15
 	if listHeight < 5 {
 		listHeight = 5
 	}
@@ -499,6 +529,17 @@ func (m Model) renderPanels() string {
 		line := prefix + indicator + style.Render(tabNames[t]) + countStr
 		lines = append(lines, line)
 
+		if isExpanded && t == tabSchemes {
+			cursor := ""
+			if m.editing {
+				cursor = "▏"
+			}
+			preview := ""
+			if m.preview.active {
+				preview = " • Preview"
+			}
+			lines[len(lines)-1] = fmt.Sprintf("%s%s (%d/%d) [%s]%s / %s%s", prefix+indicator, style.Render(tabNames[t]), count, len(m.schemes), variants[m.variant], preview, m.query, cursor)
+		}
 		if isExpanded {
 			listView := m.lists[t].View()
 			indented := indentLines(listView, "  ")
@@ -509,32 +550,14 @@ func (m Model) renderPanels() string {
 	return strings.Join(lines, "\n")
 }
 
-var helpKeyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
-var helpDescStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("7"))
-
 func (m Model) renderHelp() string {
-	var lines []string
-	lines = append(lines, dimStyle.Render("─── Commands ───"))
-
-	commands := []struct {
-		key  string
-		desc string
-	}{
-		{"↑ ↓", "Navigate panels"},
-		{"→ / Enter", "Expand panel"},
-		{"← / Esc", "Collapse panel"},
-		{"/", "Filter items"},
-		{"D", "Toggle light/dark"},
-		{"A", "Apply changes"},
-		{"Q", "Quit"},
+	if m.inList && m.expanded == tabSchemes {
+		if m.editing {
+			return "Type to filter · Tab variant · ↑↓ move · Ctrl+P preview\nEnter select · Esc stop typing/preview · Ctrl+U clear"
+		}
+		return "/ filter · Tab variant · ↑↓ move · p preview · Enter select\nx clear search · Esc restore/back · d mode · a apply · q quit"
 	}
-
-	for _, cmd := range commands {
-		line := helpKeyStyle.Render(fmt.Sprintf("%-10s", cmd.key)) + helpDescStyle.Render(cmd.desc)
-		lines = append(lines, line)
-	}
-
-	return strings.Join(lines, "\n")
+	return "↑↓ move · → enter · ← back · Enter select\nd mode · a apply · q quit"
 }
 
 func indentLines(s string, prefix string) string {
